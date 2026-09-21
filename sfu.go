@@ -213,7 +213,7 @@ func (s *ScreenSFU) onPublisherTrack(track *webrtc.TrackRemote) {
 
 	log.Printf("[sfu] publisher track arrived in room %s: %s pt=%d", s.room.id, track.Codec().MimeType, track.PayloadType())
 
-	go s.relay(track, localTrack)
+	goSafe(func() { s.relay(track, localTrack) })
 
 	for _, p := range pending {
 		s.sendOfferToViewer(p.conn, p.v, localTrack)

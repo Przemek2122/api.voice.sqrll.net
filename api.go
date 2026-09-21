@@ -15,6 +15,11 @@ import (
 // it all in memory before the relay's safety valve ever sees it.
 const maxAudioReadBytes = 1 << 20
 
+// maxBodyBytes bounds the size of a REST request body. Room create/update/remove
+// payloads are tiny; this prevents a client from forcing a large allocation
+// while the JSON decoder reads the body.
+const maxBodyBytes = 64 << 10
+
 // handshakeParamHeaders maps a WebSocket handshake query parameter to the HTTP
 // header that may be supplied instead. Headers let clients pass the room token
 // (a credential) and user id (PII) without them landing in reverse-proxy access
@@ -56,10 +61,20 @@ type RemoveRoomRequest struct {
 	RoomId string `json:"roomId"`
 }
 
+// setJSONHeaders sets a consistent, security-conscious set of response headers:
+// JSON content type, no MIME sniffing, and no caching of (credential-bearing)
+// responses.
+func setJSONHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+}
+
 // writeJSONError sends a JSON-formatted error response.
 // All REST API errors use this for consistent Content-Type headers.
 func writeJSONError(w http.ResponseWriter, message string, statusCode int) {
-	w.Header().Set("Content-Type", "application/json")
+	setJSONHeaders(w)
 	w.WriteHeader(statusCode)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 }
@@ -77,17 +92,20 @@ func (rm *RoomManager) handleCreateRoomAPI(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Decode JSON
+	// Bound the request body before decoding.
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req CreateRoomRequest
-	err := json.NewDecoder(r.Body).Decode(&req)
-	if err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, "Incorrect JSON", http.StatusBadRequest)
 		return
 	}
 
-	// Check if JSON has RoomId
-	if req.RoomId == "" {
-		writeJSONError(w, "Missing roomId", http.StatusBadRequest)
+	if !validRoomID(req.RoomId) {
+		writeJSONError(w, "Missing or invalid roomId", http.StatusBadRequest)
+		return
+	}
+	if !validToken(req.Token) {
+		writeJSONError(w, "Missing or invalid token", http.StatusBadRequest)
 		return
 	}
 
@@ -100,16 +118,12 @@ func (rm *RoomManager) handleCreateRoomAPI(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
+	setJSONHeaders(w)
 	w.WriteHeader(http.StatusCreated)
-
-	jeer := json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"created": true,
 		"roomId":  req.RoomId,
 	})
-	if jeer != nil {
-		return
-	}
 }
 
 func (rm *RoomManager) handleUpdateRoomTokenAPI(w http.ResponseWriter, r *http.Request) {
@@ -125,41 +139,34 @@ func (rm *RoomManager) handleUpdateRoomTokenAPI(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// Decode JSON
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req UpdateRoomTokenRequest
-	err := json.NewDecoder(r.Body).Decode(&req)
-	if err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, "Incorrect JSON", http.StatusBadRequest)
 		return
 	}
 
-	// Validate fields
-	if req.RoomId == "" {
-		writeJSONError(w, "Missing roomId", http.StatusBadRequest)
+	if !validRoomID(req.RoomId) {
+		writeJSONError(w, "Missing or invalid roomId", http.StatusBadRequest)
 		return
 	}
-	if req.Token == "" {
-		writeJSONError(w, "Missing token", http.StatusBadRequest)
+	if !validToken(req.Token) {
+		writeJSONError(w, "Missing or invalid token", http.StatusBadRequest)
 		return
 	}
 
-	// Attempt to update the token
 	updated := rm.UpdateRoomToken(req.RoomId, req.Token)
 	if !updated {
 		writeJSONError(w, "Room not found", http.StatusNotFound)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
+	setJSONHeaders(w)
 	w.WriteHeader(http.StatusOK)
-
-	jeer := json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"updated": true,
 		"roomId":  req.RoomId,
 	})
-	if jeer != nil {
-		return
-	}
 }
 
 func (rm *RoomManager) handleRemoveRoomAPI(w http.ResponseWriter, r *http.Request) {
@@ -175,37 +182,30 @@ func (rm *RoomManager) handleRemoveRoomAPI(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Decode JSON
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req RemoveRoomRequest
-	err := json.NewDecoder(r.Body).Decode(&req)
-	if err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, "Incorrect JSON", http.StatusBadRequest)
 		return
 	}
 
-	// Validate fields
-	if req.RoomId == "" {
-		writeJSONError(w, "Missing roomId", http.StatusBadRequest)
+	if !validRoomID(req.RoomId) {
+		writeJSONError(w, "Missing or invalid roomId", http.StatusBadRequest)
 		return
 	}
 
-	// Attempt to remove the room
 	removed := rm.RemoveRoom(req.RoomId)
 	if !removed {
 		writeJSONError(w, "Room not found", http.StatusNotFound)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
+	setJSONHeaders(w)
 	w.WriteHeader(http.StatusOK)
-
-	jeer := json.NewEncoder(w).Encode(map[string]interface{}{
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"removed": true,
 		"roomId":  req.RoomId,
 	})
-	if jeer != nil {
-		return
-	}
 }
 
 func (rm *RoomManager) handleCheckRoomAPI(w http.ResponseWriter, r *http.Request) {
@@ -222,44 +222,50 @@ func (rm *RoomManager) handleCheckRoomAPI(w http.ResponseWriter, r *http.Request
 	}
 
 	roomID := r.URL.Query().Get("room")
-	if roomID == "" {
-		writeJSONError(w, "Missing room name", http.StatusBadRequest)
+	if !validRoomID(roomID) {
+		writeJSONError(w, "Missing or invalid room name", http.StatusBadRequest)
 		return
 	}
 
 	exists := rm.DoesRoomExist(roomID)
 
-	w.Header().Set("Content-Type", "application/json")
+	setJSONHeaders(w)
 	w.WriteHeader(http.StatusOK)
-
-	err := json.NewEncoder(w).Encode(map[string]bool{"exists": exists})
-	if err != nil {
-		return
-	}
+	_ = json.NewEncoder(w).Encode(map[string]bool{"exists": exists})
 }
 
 func handleAudioStream(rm *RoomManager, w http.ResponseWriter, r *http.Request) {
 	// Get room name (header preferred, query string fallback)
 	roomID := paramValue(r, "room")
-	if roomID == "" {
-		log.Println("Missing room name")
-		writeJSONError(w, "Missing room name", http.StatusBadRequest)
+	if !validRoomID(roomID) {
+		log.Println("Missing or invalid room name")
+		writeJSONError(w, "Missing or invalid room name", http.StatusBadRequest)
 		return
 	}
 
 	// Get user id
 	userId := paramValue(r, "userid")
-	if userId == "" {
-		log.Println("Missing room userid")
-		writeJSONError(w, "Missing room userid", http.StatusBadRequest)
+	if !validUserID(userId) {
+		log.Println("Missing or invalid userid")
+		writeJSONError(w, "Missing or invalid userid", http.StatusBadRequest)
 		return
 	}
 
 	// Get room token (password)
 	token := paramValue(r, "token")
-	if token == "" {
-		log.Println("Missing room token")
-		writeJSONError(w, "Missing room token", http.StatusUnauthorized)
+	if !validToken(token) {
+		log.Println("Missing or invalid room token")
+		writeJSONError(w, "Missing or invalid room token", http.StatusUnauthorized)
+		return
+	}
+
+	// Reject a bad room/token BEFORE upgrading. Previously the upgrade happened
+	// first and the error was sent as a WebSocket close frame, which let an
+	// unauthenticated client consume a full connection slot (and run the
+	// upgrader) just to be told "no". Validating first keeps that path to a
+	// cheap JSON 401 and matches the screenshare endpoint's behavior.
+	if rm.GetRoom(roomID, token) == nil {
+		writeJSONError(w, "Room not found or invalid token", http.StatusUnauthorized)
 		return
 	}
 
@@ -284,7 +290,8 @@ func handleAudioStream(rm *RoomManager, w http.ResponseWriter, r *http.Request) 
 	room := rm.JoinRoom(roomID, token, userId, conn)
 
 	if room == nil {
-		// Upgrade already happened — send close frame with meaningful message
+		// Room was removed (or token changed) between validation and join — send
+		// a close frame with a meaningful message.
 		_ = conn.WriteMessage(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "Room not found or invalid token"))
 		return
@@ -334,7 +341,7 @@ func handleAudioStream(rm *RoomManager, w http.ResponseWriter, r *http.Request) 
 			}
 			switch ctrl.Type {
 			case "hello":
-				if ctrl.Mode == "sfu" {
+				if validMode(ctrl.Mode) == "sfu" {
 					room.EnsureVoiceSFU()
 				}
 			case "offer":
@@ -369,9 +376,8 @@ func handleHealthCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Explicitly set the 200 OK status
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-
-	// Write a simple text response (or you could do JSON like `{"status":"ok"}`)
 	_, _ = w.Write([]byte("OK"))
 }

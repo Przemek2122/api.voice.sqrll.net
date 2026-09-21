@@ -22,37 +22,37 @@ import (
 func handleScreenShare(rm *RoomManager, w http.ResponseWriter, r *http.Request) {
 	// --- Parse params (header preferred, query string fallback) ---
 	roomID := paramValue(r, "room")
-	if roomID == "" {
-		log.Println("[screen] Missing room name")
-		http.Error(w, "Missing room name", http.StatusBadRequest)
+	if !validRoomID(roomID) {
+		log.Println("[screen] Missing or invalid room name")
+		writeJSONError(w, "Missing or invalid room name", http.StatusBadRequest)
 		return
 	}
 
 	userId := paramValue(r, "userid")
-	if userId == "" {
-		log.Println("[screen] Missing userid")
-		http.Error(w, "Missing userid", http.StatusBadRequest)
+	if !validUserID(userId) {
+		log.Println("[screen] Missing or invalid userid")
+		writeJSONError(w, "Missing or invalid userid", http.StatusBadRequest)
 		return
 	}
 
 	token := paramValue(r, "token")
-	if token == "" {
-		log.Println("[screen] Missing room token")
-		http.Error(w, "Missing room token", http.StatusUnauthorized)
+	if !validToken(token) {
+		log.Println("[screen] Missing or invalid room token")
+		writeJSONError(w, "Missing or invalid room token", http.StatusUnauthorized)
 		return
 	}
 
 	role := paramValue(r, "role")
 	if role != "publisher" && role != "viewer" {
-		log.Printf("[screen] Invalid role '%s' — must be 'publisher' or 'viewer'\n", role)
-		http.Error(w, "Invalid role. Use ?role=publisher or ?role=viewer", http.StatusBadRequest)
+		log.Println("[screen] Invalid role — must be 'publisher' or 'viewer'")
+		writeJSONError(w, "Invalid role. Use ?role=publisher or ?role=viewer", http.StatusBadRequest)
 		return
 	}
 
 	// --- Validate room access ---
 	room := rm.GetRoom(roomID, token)
 	if room == nil {
-		http.Error(w, "Room not found or invalid token", http.StatusNotFound)
+		writeJSONError(w, "Room not found or invalid token", http.StatusNotFound)
 		return
 	}
 
@@ -91,7 +91,7 @@ func handleScreenPublisher(rm *RoomManager, room *Room, conn *websocket.Conn, us
 		resp, _ := json.Marshal(map[string]string{
 			"error": fmt.Sprintf("Screen share limit reached (%d concurrent shares max)", maxScreenSharesPerRoom),
 		})
-		_ = conn.WriteMessage(websocket.TextMessage, resp)
+		_ = writeMessage(conn, websocket.TextMessage, resp, writeTimeout)
 		return
 	}
 
@@ -135,10 +135,11 @@ func handleScreenPublisher(rm *RoomManager, room *Room, conn *websocket.Conn, us
 			}
 			switch ctrl.Type {
 			case "hello":
-				if ctrl.Mode != "" {
-					room.setScreenPublisherMode(pub, ctrl.Mode)
-					room.broadcastModeToViewers(pub, ctrl.Mode)
-					if ctrl.Mode == "sfu" {
+				mode := validMode(ctrl.Mode)
+				if mode != "" {
+					room.setScreenPublisherMode(pub, mode)
+					room.broadcastModeToViewers(pub, mode)
+					if mode == "sfu" {
 						room.ensureScreenSFU(pub)
 						room.setupAllSFUViewers(pub)
 					}
@@ -172,10 +173,10 @@ func handleScreenPublisher(rm *RoomManager, room *Room, conn *websocket.Conn, us
 // stream + signaling to it.
 func handleScreenViewer(rm *RoomManager, room *Room, conn *websocket.Conn, userId, roomID string, r *http.Request) {
 	targetUserID := paramValue(r, "target")
-	if targetUserID == "" {
-		log.Printf("[screen] Viewer [%s] in room [%s] did not specify a target publisher\n", userId, roomID)
+	if !validUserID(targetUserID) {
+		log.Printf("[screen] Viewer [%s] in room [%s] did not specify a valid target publisher\n", userId, roomID)
 		resp, _ := json.Marshal(map[string]string{"error": "No target publisher specified"})
-		_ = conn.WriteMessage(websocket.TextMessage, resp)
+		_ = writeMessage(conn, websocket.TextMessage, resp, writeTimeout)
 		return
 	}
 
@@ -183,7 +184,7 @@ func handleScreenViewer(rm *RoomManager, room *Room, conn *websocket.Conn, userI
 	if pub == nil {
 		log.Printf("[screen] Viewer [%s] in room [%s] targeted unknown publisher [%s]\n", userId, roomID, targetUserID)
 		resp, _ := json.Marshal(map[string]string{"error": "Target publisher not found"})
-		_ = conn.WriteMessage(websocket.TextMessage, resp)
+		_ = writeMessage(conn, websocket.TextMessage, resp, writeTimeout)
 		return
 	}
 

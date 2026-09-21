@@ -220,7 +220,7 @@ func (s *VoiceSFU) onPublisherTrack(pub *voicePublisher, track *webrtc.TrackRemo
 	log.Printf("[voice-sfu] publisher %s track arrived in room %s: %s pt=%d",
 		pub.userID, s.room.id, track.Codec().MimeType, track.PayloadType())
 
-	go s.relay(pub, local)
+	goSafe(func() { s.relay(pub, local) })
 
 	for _, t := range targets {
 		s.sendOfferTo(t.conn, t.uid, pub.userID, local)

@@ -1,5 +1,5 @@
 # Stage 1: Build the application
-FROM golang:1.25-alpine AS builder
+FROM golang:1.25.7-alpine AS builder
 
 # Set the working directory inside the container
 WORKDIR /app
@@ -16,19 +16,26 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o voice_app .
 
 # Stage 2: Lightweight target image
-FROM alpine:latest
+FROM alpine:3.21
 
-# Add CURL for health check on docker
-RUN apk add --no-cache curl
+# Run as an unprivileged user (defense in depth: the server does not need root).
+RUN addgroup -S app && adduser -S -G app app
 
 # Set the working directory for the final image
-WORKDIR /root/
+WORKDIR /app
 
 # Copy the compiled binary from the builder stage
 COPY --from=builder /app/voice_app .
 
 # Expose the port the Go application runs on (change if necessary)
 EXPOSE 8082
+
+# The binary is statically linked (CGO_ENABLED=0), so the target image needs no
+# runtime libraries. BusyBox wget (present in the base image) drives the check.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:8082/health >/dev/null 2>&1 || exit 1
+
+USER app
 
 # Run the application
 CMD ["./voice_app"]

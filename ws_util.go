@@ -64,7 +64,7 @@ func startHeartbeat(conn *websocket.Conn) func() {
 	stop := make(chan struct{})
 	var once sync.Once
 
-	go func() {
+	goSafe(func() {
 		ticker := time.NewTicker(pingInterval)
 		defer ticker.Stop()
 		for {
@@ -81,7 +81,7 @@ func startHeartbeat(conn *websocket.Conn) func() {
 				return
 			}
 		}
-	}()
+	})
 
 	return func() {
 		once.Do(func() { close(stop) })

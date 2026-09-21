@@ -8,6 +8,45 @@
 ###### SQRLL_VOICE_PORT – Change port which this server will run on.
 ###### SQRLL_VOICE_API_KEY – Key for server to access sensitive functions (create room, etc). **Required** — the server refuses to start if it is unset.
 ###### SQRLL_MAX_SCREENSHARES_PER_ROOM – Max concurrent screen shares per room (default 5)
+###### SQRLL_VOICE_ALLOWED_ORIGINS – Comma-separated allowlist of exact browser origins that may open WebSocket connections (e.g. `https://voice.sqrll.net`). Loopback origins (`localhost`, `127.0.0.0/8`, `::1`), same-origin requests, and non-browser clients (no `Origin` header) are always allowed.
+###### SQRLL_VOICE_ALLOWED_DOMAINS – Comma-separated list of domains (and their subdomains) that may open WebSocket connections (e.g. `sqrll.net`). An alternative to listing exact origins — use this to allow your whole domain.
+###### SQRLL_VOICE_MAX_CONNECTIONS – Global cap on concurrent WebSocket connections (default 1000).
+###### SQRLL_VOICE_RATE_LIMIT_PER_MINUTE – Max requests per IP per minute (default 600). Non-positive / non-numeric values fall back to the default. Behind a reverse proxy, also set `SQRLL_VOICE_TRUST_PROXY_HEADERS=true` so the limit applies per real client rather than to the proxy's single IP.
+###### SQRLL_VOICE_TRUST_PROXY_HEADERS – Set to `true` to read client IPs from `CF-Connecting-IP` / `X-Forwarded-For` for rate limiting. **Only enable behind a trusted reverse proxy** — with a directly reachable server those headers can be spoofed.
+
+---
+
+## Security
+
+The server hardens its attack surface in several ways — all defaults are safe,
+and each control is configurable via environment variables.
+
+- **CSWSH (Cross-Site WebSocket Hijacking) protection.** Browser WebSocket
+  clients cannot set headers, so the room `token` must travel in the query
+  string, which makes the endpoint vulnerable to a malicious web page opening a
+  WebSocket on a victim's behalf. The server therefore validates the `Origin`
+  header on every WebSocket upgrade: loopback origins (`localhost` / `127.0.0.0/8`
+  / `::1`), same-origin browser requests, and non-browser clients (no `Origin`
+  header) are always allowed; cross-origin browser requests must be allowlisted
+  via `SQRLL_VOICE_ALLOWED_ORIGINS` (exact origins) or `SQRLL_VOICE_ALLOWED_DOMAINS`
+  (a whole domain and its subdomains). If your frontend is served from a different
+  origin than this service, add it to one of those allowlists.
+- **Connection & rate limiting.** A global cap (`SQRLL_VOICE_MAX_CONNECTIONS`)
+  stops connection floods from exhausting goroutines/memory, and a per-IP
+  fixed-window limiter (`SQRLL_VOICE_RATE_LIMIT_PER_MINUTE`) blunts connection
+  flooding and token/API-key brute-forcing.
+- **Input validation.** `roomId`, `userId`, and `token` are length-capped
+  (`userId` ≤ 255 bytes, required by the audio framing prefix), and
+  `roomId`/`userId` reject control characters, which also prevents log injection
+  via forged identifiers. REST request bodies are capped at 64 KB.
+- **Constant-time comparison.** API keys and room tokens are compared with a
+  constant-time (SHA-256 then `ConstantTimeCompare`) routine so their length does
+  not leak through timing.
+- **HTTP hardening.** `ReadHeaderTimeout`, WebSocket `HandshakeTimeout`, and
+  per-write deadlines bound slow clients; responses carry `X-Content-Type-Options:
+  nosniff` and `Cache-Control: no-store`.
+- **Container hardening.** The Docker image runs as a non-root user and uses
+  pinned base images; a `HEALTHCHECK` is provided.
 
 ---
 

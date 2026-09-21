@@ -11,10 +11,17 @@ import (
 )
 
 var upgrader = websocket.Upgrader{
-	// Allow connections from any origin — authentication is handled via room
-	// tokens and API keys, so origin checking is unnecessary for this
-	// microservice (there are no ambient credentials like cookies to protect).
-	CheckOrigin: func(r *http.Request) bool { return true },
+	// Origin checking is enforced here (Cross-Site WebSocket Hijacking
+	// protection): browser clients must come from a loopback origin, a
+	// same-origin page, an allowlisted domain, or an explicitly allowlisted
+	// origin, while non-browser clients (no Origin header) are allowed. See
+	// checkOrigin in security.go.
+	CheckOrigin: checkOrigin,
+
+	// Bound the time a client may spend completing the upgrade handshake so a
+	// slow client cannot hold a connection slot indefinitely (slowloris on the
+	// WebSocket upgrade path).
+	HandshakeTimeout: 10 * time.Second,
 }
 
 // --- Main Application Entrypoint ---
@@ -37,19 +44,27 @@ func main() {
 	}
 	fmt.Printf("Server requires an API key to manage rooms\n")
 
-	// --- REST API ---
-	http.HandleFunc("/api/rooms/create", manager.handleCreateRoomAPI)
-	http.HandleFunc("/api/rooms/check", manager.handleCheckRoomAPI)
-	http.HandleFunc("/api/rooms/update-token", manager.handleUpdateRoomTokenAPI)
-	http.HandleFunc("/api/rooms/remove", manager.handleRemoveRoomAPI)
+	// Initialize the security policy: origin allowlists, global connection cap,
+	// and per-IP rate limiting.
+	allowedOriginsList = GetAllowedOrigins()
+	allowedDomainsList = GetAllowedDomains()
+	connLimit = newConnectionLimiter(GetMaxConnections())
+	rateLimit = newIPRateLimiter(GetRateLimitPerMinute(), time.Minute)
+	trustProxyHeaders = GetTrustProxyHeaders()
 
-	// --- WebSocket endpoints ---
-	http.HandleFunc("/api/rooms/stream", func(w http.ResponseWriter, r *http.Request) {
+	// --- REST API ---
+	http.HandleFunc("/api/rooms/create", limitRate(manager.handleCreateRoomAPI))
+	http.HandleFunc("/api/rooms/check", limitRate(manager.handleCheckRoomAPI))
+	http.HandleFunc("/api/rooms/update-token", limitRate(manager.handleUpdateRoomTokenAPI))
+	http.HandleFunc("/api/rooms/remove", limitRate(manager.handleRemoveRoomAPI))
+
+	// --- WebSocket endpoints (connection-capped AND rate-limited) ---
+	http.HandleFunc("/api/rooms/stream", limitConnections(limitRate(func(w http.ResponseWriter, r *http.Request) {
 		handleAudioStream(manager, w, r)
-	})
-	http.HandleFunc("/api/rooms/screenshare", func(w http.ResponseWriter, r *http.Request) {
+	})))
+	http.HandleFunc("/api/rooms/screenshare", limitConnections(limitRate(func(w http.ResponseWriter, r *http.Request) {
 		handleScreenShare(manager, w, r)
-	})
+	})))
 
 	http.HandleFunc("/health", handleHealthCheck)
 
@@ -57,14 +72,16 @@ func main() {
 
 	// Explicit server timeouts. ReadHeaderTimeout defeats slowloris-style
 	// attacks on the HTTP handshake; IdleTimeout reaps idle keep-alive
-	// connections. Read/WriteTimeout are deliberately left unset: WebSocket
-	// connections are hijacked after the handshake and must never be subject to
-	// a total request timeout.
+	// connections; MaxHeaderBytes bounds header memory so a header flood cannot
+	// force a large allocation. Read/WriteTimeout are deliberately left unset:
+	// WebSocket connections are hijacked after the handshake and must never be
+	// subject to a total request timeout.
 	server := &http.Server{
 		Addr:              addr,
 		Handler:           nil, // DefaultServeMux
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	fmt.Printf("Go Microservice (Rooms) listening on '%s'...\n", addr)
 	err := server.ListenAndServe()

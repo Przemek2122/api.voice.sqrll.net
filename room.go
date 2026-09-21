@@ -265,7 +265,7 @@ func (rm *RoomManager) CreateRoom(roomID string, token string) *Room {
 
 	// Destroy room when empty for 10 minutes
 	room.idleTimer = time.AfterFunc(10*time.Minute, func() {
-		rm.destroyRoom(roomID)
+		safeRun(func() { rm.destroyRoom(roomID) })
 	})
 
 	return room
@@ -400,8 +400,9 @@ func (rm *RoomManager) JoinRoom(roomID string, token string, userId string, conn
 	// 2. Send init segments BEFORE registering the client as a target. This
 	// guarantees init-before-media for late joiners.
 	for _, chunk := range chunksToSend {
-		err := conn.WriteMessage(websocket.BinaryMessage, chunk)
-		if err != nil {
+		// writeMessage applies a write deadline so a slow reader cannot block this
+		// goroutine (and thus leak a half-registered client) forever.
+		if err := writeMessage(conn, websocket.BinaryMessage, chunk, writeTimeout); err != nil {
 			fmt.Printf("Error sending init segment: %v\n", err)
 			return nil
 		}
