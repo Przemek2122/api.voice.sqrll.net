@@ -127,32 +127,36 @@ func newScreenSFU(room *Room, pub *screenPublisher) (*ScreenSFU, error) {
 	log.Printf("[sfu] ScreenSFU created for room %s (publisher PC ready)", room.id)
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil {
-			return
-		}
-		init := c.ToJSON()
-		s.mutex.Lock()
-		if !s.publisherReady {
-			s.publisherICEPending = append(s.publisherICEPending, init)
+		safeRun(func() {
+			if c == nil {
+				return
+			}
+			init := c.ToJSON()
+			s.mutex.Lock()
+			if !s.publisherReady {
+				s.publisherICEPending = append(s.publisherICEPending, init)
+				s.mutex.Unlock()
+				return
+			}
 			s.mutex.Unlock()
-			return
-		}
-		s.mutex.Unlock()
-		s.sendPublisherICE(init)
+			s.sendPublisherICE(init)
+		})
 	})
 
 	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		s.onPublisherTrack(track)
+		safeRun(func() { s.onPublisherTrack(track) })
 	})
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		log.Printf("[sfu] publisher connection state=%s in room %s", state, room.id)
-		if state == webrtc.PeerConnectionStateConnected {
-			// The publisher sends its initial keyframe as soon as the connection
-			// is up, but if the first PLI was sent before ICE completed it was
-			// dropped. Request one now that the transport is ready.
-			s.requestKeyframe()
-		}
+		safeRun(func() {
+			log.Printf("[sfu] publisher connection state=%s in room %s", state, room.id)
+			if state == webrtc.PeerConnectionStateConnected {
+				// The publisher sends its initial keyframe as soon as the connection
+				// is up, but if the first PLI was sent before ICE completed it was
+				// dropped. Request one now that the transport is ready.
+				s.requestKeyframe()
+			}
+		})
 	})
 
 	return s, nil
@@ -356,32 +360,36 @@ func (s *ScreenSFU) AddViewer(conn *websocket.Conn, _ string) {
 	log.Printf("[sfu] viewer added in room %s (trackKnown=%v, viewers=%d)", s.room.id, localTrack != nil, len(s.viewers))
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil {
-			return
-		}
-		init := c.ToJSON()
-		s.mutex.Lock()
-		if !viewer.iceReady {
-			viewer.icePending = append(viewer.icePending, init)
+		safeRun(func() {
+			if c == nil {
+				return
+			}
+			init := c.ToJSON()
+			s.mutex.Lock()
+			if !viewer.iceReady {
+				viewer.icePending = append(viewer.icePending, init)
+				s.mutex.Unlock()
+				return
+			}
 			s.mutex.Unlock()
-			return
-		}
-		s.mutex.Unlock()
-		s.sendViewerICE(conn, init)
+			s.sendViewerICE(conn, init)
+		})
 	})
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		if state == webrtc.PeerConnectionStateConnected {
-			// The viewer can now receive RTP. Request a keyframe so a
-			// mid-stream joiner immediately gets a decodable frame (the
-			// keyframe request sent at answer time raced the ICE setup).
-			s.requestKeyframe()
-		}
-		if state == webrtc.PeerConnectionStateFailed ||
-			state == webrtc.PeerConnectionStateClosed ||
-			state == webrtc.PeerConnectionStateDisconnected {
-			s.RemoveViewer(conn)
-		}
+		safeRun(func() {
+			if state == webrtc.PeerConnectionStateConnected {
+				// The viewer can now receive RTP. Request a keyframe so a
+				// mid-stream joiner immediately gets a decodable frame (the
+				// keyframe request sent at answer time raced the ICE setup).
+				s.requestKeyframe()
+			}
+			if state == webrtc.PeerConnectionStateFailed ||
+				state == webrtc.PeerConnectionStateClosed ||
+				state == webrtc.PeerConnectionStateDisconnected {
+				s.RemoveViewer(conn)
+			}
+		})
 	})
 
 	if localTrack != nil {

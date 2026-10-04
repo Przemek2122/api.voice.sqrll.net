@@ -131,31 +131,40 @@ func (s *VoiceSFU) HandleOffer(conn *websocket.Conn, userID, sdp string) {
 		s.removePublisher(userID)
 		return
 	}
+	// Store the PeerConnection under the lock so concurrent readers of
+	// s.publishers[userID] (HandleUpstreamICE / removePublisher) never observe a
+	// partially-initialized publisher.
+	s.mutex.Lock()
 	pub.pc = pc
+	s.mutex.Unlock()
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil {
-			return
-		}
-		init := c.ToJSON()
-		s.mutex.Lock()
-		if !pub.ready {
-			pub.icePending = append(pub.icePending, init)
+		safeRun(func() {
+			if c == nil {
+				return
+			}
+			init := c.ToJSON()
+			s.mutex.Lock()
+			if !pub.ready {
+				pub.icePending = append(pub.icePending, init)
+				s.mutex.Unlock()
+				return
+			}
 			s.mutex.Unlock()
-			return
-		}
-		s.mutex.Unlock()
-		s.sendTo(conn, map[string]interface{}{"type": "ice", "candidate": init})
+			s.sendTo(conn, map[string]interface{}{"type": "ice", "candidate": init})
+		})
 	})
 
 	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		s.onPublisherTrack(pub, track)
+		safeRun(func() { s.onPublisherTrack(pub, track) })
 	})
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
-			log.Printf("[voice-sfu] publisher %s connection state=%s in room %s", userID, state, s.room.id)
-		}
+		safeRun(func() {
+			if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
+				log.Printf("[voice-sfu] publisher %s connection state=%s in room %s", userID, state, s.room.id)
+			}
+		})
 	})
 
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}); err != nil {
@@ -307,26 +316,30 @@ func (s *VoiceSFU) sendOfferTo(conn *websocket.Conn, _, publisherID string, loca
 	s.mutex.Unlock()
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil {
-			return
-		}
-		init := c.ToJSON()
-		s.mutex.Lock()
-		if !sub.iceReady {
-			sub.icePending = append(sub.icePending, init)
+		safeRun(func() {
+			if c == nil {
+				return
+			}
+			init := c.ToJSON()
+			s.mutex.Lock()
+			if !sub.iceReady {
+				sub.icePending = append(sub.icePending, init)
+				s.mutex.Unlock()
+				return
+			}
 			s.mutex.Unlock()
-			return
-		}
-		s.mutex.Unlock()
-		s.sendTo(conn, map[string]interface{}{"type": "ice", "candidate": init, "userid": publisherID})
+			s.sendTo(conn, map[string]interface{}{"type": "ice", "candidate": init, "userid": publisherID})
+		})
 	})
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		if state == webrtc.PeerConnectionStateFailed ||
-			state == webrtc.PeerConnectionStateClosed ||
-			state == webrtc.PeerConnectionStateDisconnected {
-			s.removeSubscriber(conn, publisherID)
-		}
+		safeRun(func() {
+			if state == webrtc.PeerConnectionStateFailed ||
+				state == webrtc.PeerConnectionStateClosed ||
+				state == webrtc.PeerConnectionStateDisconnected {
+				s.removeSubscriber(conn, publisherID)
+			}
+		})
 	})
 
 	if _, err := pc.AddTrack(local); err != nil {
@@ -380,11 +393,15 @@ func (s *VoiceSFU) HandleAnswer(conn *websocket.Conn, publisherID, sdp string) {
 func (s *VoiceSFU) HandleUpstreamICE(_ *websocket.Conn, userID string, candidate webrtc.ICECandidateInit) {
 	s.mutex.Lock()
 	pub := s.publishers[userID]
+	var pc *webrtc.PeerConnection
+	if pub != nil {
+		pc = pub.pc
+	}
 	s.mutex.Unlock()
-	if pub == nil || pub.pc == nil {
+	if pc == nil {
 		return
 	}
-	if err := pub.pc.AddICECandidate(candidate); err != nil {
+	if err := pc.AddICECandidate(candidate); err != nil {
 		log.Printf("[voice-sfu] publisher AddICECandidate failed in room %s: %v", s.room.id, err)
 	}
 }
@@ -425,9 +442,13 @@ func (s *VoiceSFU) removePublisher(userID string) {
 	s.mutex.Lock()
 	pub := s.publishers[userID]
 	delete(s.publishers, userID)
+	var pc *webrtc.PeerConnection
+	if pub != nil {
+		pc = pub.pc
+	}
 	s.mutex.Unlock()
-	if pub != nil && pub.pc != nil {
-		_ = pub.pc.Close()
+	if pc != nil {
+		_ = pc.Close()
 	}
 }
 
@@ -442,8 +463,12 @@ func (s *VoiceSFU) RemoveParticipant(conn *websocket.Conn) {
 	delete(s.participants, conn)
 
 	var pub *voicePublisher
+	var pubPC *webrtc.PeerConnection
 	if userID != "" {
 		pub = s.publishers[userID]
+		if pub != nil {
+			pubPC = pub.pc
+		}
 		delete(s.publishers, userID)
 	}
 
@@ -469,8 +494,8 @@ func (s *VoiceSFU) RemoveParticipant(conn *websocket.Conn) {
 	}
 	s.mutex.Unlock()
 
-	if pub != nil && pub.pc != nil {
-		_ = pub.pc.Close()
+	if pubPC != nil {
+		_ = pubPC.Close()
 	}
 	if ownSubs != nil {
 		for _, sub := range ownSubs {

@@ -111,7 +111,7 @@ func handleScreenPublisher(rm *RoomManager, room *Room, conn *websocket.Conn, us
 	// Read loop: broadcast binary video frames (MSE mode) and route WebRTC
 	// signaling (offer/ICE) to the targeted viewer or this publisher's SFU.
 	for {
-		messageType, message, err := conn.ReadMessage()
+		messageType, message, err := readMessage(conn)
 		if err != nil {
 			log.Printf("[screen] Publisher [%s] disconnected from room [%s]: %v\n", userId, roomID, err)
 			break
@@ -226,7 +226,7 @@ func handleScreenViewer(rm *RoomManager, room *Room, conn *websocket.Conn, userI
 	// signaling (answer/ICE) which we forward to its publisher, and an MSE
 	// {"type":"request_keyframe"} control message after a MediaSource rebuild.
 	for {
-		messageType, message, err := conn.ReadMessage()
+		messageType, message, err := readMessage(conn)
 		if err != nil {
 			log.Printf("[screen] Viewer [%s] disconnected from room [%s]: %v\n", userId, roomID, err)
 			break

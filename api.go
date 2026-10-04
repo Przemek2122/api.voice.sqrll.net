@@ -308,7 +308,7 @@ func handleAudioStream(rm *RoomManager, w http.ResponseWriter, r *http.Request) 
 
 	// 3. Infinite loop to listen for audio chunks / WebRTC signaling
 	for {
-		messageType, message, err := conn.ReadMessage()
+		messageType, message, err := readMessage(conn)
 		if err != nil {
 			break
 		}

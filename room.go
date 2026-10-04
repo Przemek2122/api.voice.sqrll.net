@@ -410,13 +410,16 @@ func (rm *RoomManager) JoinRoom(roomID string, token string, userId string, conn
 
 	// 3. Now register the client as a broadcast target and stop the idle timer,
 	// atomically under the room lock. Only at this point is the room considered
-	// active again, so the timer is never left stopped on a failed join.
+	// active again, so the timer is never left stopped on a failed join. The
+	// client count is snapshotted here (under the lock) rather than read from
+	// room.clients after unlocking, which would race a concurrent join/leave.
 	room.mutex.Lock()
 	room.idleTimer.Stop()
 	room.clients[conn] = userId
+	totalClients := len(room.clients)
 	room.mutex.Unlock()
 
-	fmt.Printf("Client joined room [%s]. Total clients in room: %d\n", roomID, len(room.clients))
+	fmt.Printf("Client joined room [%s]. Total clients in room: %d\n", roomID, totalClients)
 
 	return room
 }
