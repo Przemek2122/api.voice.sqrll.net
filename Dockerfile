@@ -21,6 +21,9 @@ FROM alpine:3.21
 # Run as an unprivileged user (defense in depth: the server does not need root).
 RUN addgroup -S app && adduser -S -G app app
 
+# Add curl for docker checks.
+RUN apk add --no-cache curl
+
 # Set the working directory for the final image
 WORKDIR /app
 
@@ -29,11 +32,6 @@ COPY --from=builder /app/voice_app .
 
 # Expose the port the Go application runs on (change if necessary)
 EXPOSE 8082
-
-# The binary is statically linked (CGO_ENABLED=0), so the target image needs no
-# runtime libraries. BusyBox wget (present in the base image) drives the check.
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget -qO- http://127.0.0.1:8082/health >/dev/null 2>&1 || exit 1
 
 USER app
 
